@@ -1,0 +1,29 @@
+node_modules/
+.DS_Store
+.env
+.venv/
+api/node_modules/
+web/node_modules/
+simulator/node_modules/
+.vscode/
+.idea/
+dist/
+api/dist/
+web/dist/
+build/
+.cache
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# MySQL standalone binary (downloaded at runtime, not committed)
+mysql8.tar.gz
+mysql8/
+
+# Local log files
+*.log
+/tmp/
+
+# Python bytecode
+__pycache__/
+*.pyc

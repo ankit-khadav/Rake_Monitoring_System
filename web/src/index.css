@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Stale rake marker — pulsing opacity used in LiveMarkerLayer DivIcon */
+@keyframes rake-stale-pulse {
+  0%, 100% { opacity: 1;   }
+  50%       { opacity: 0.35; }
+}
+
+.rake-marker-stale {
+  animation: rake-stale-pulse 1.8s ease-in-out infinite;
+}
+
+/* Subtle ring pulse for rakes currently inside a zone */
+@keyframes rake-zone-ring {
+  0%   { box-shadow: 0 0 0 0 rgba(245,158,11,0.5), 0 2px 8px rgba(0,0,0,0.5); }
+  70%  { box-shadow: 0 0 0 6px rgba(245,158,11,0), 0 2px 8px rgba(0,0,0,0.5); }
+  100% { box-shadow: 0 0 0 0 rgba(245,158,11,0),   0 2px 8px rgba(0,0,0,0.5); }
+}
+.rake-in-zone {
+  animation: rake-zone-ring 2s ease-out infinite;
+}
+
+/* Remove default Leaflet tooltip white box for zone labels */
+.leaflet-tooltip {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}

@@ -1,0 +1,46 @@
+version: '3.8'
+
+services:
+  # ── MySQL ──────────────────────────────────────────────────────────────────
+  mysql:
+    image: mysql:8.0
+    container_name: rake-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: rake
+    ports:
+      - '3306:3306'
+    volumes:
+      - rake_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── API ────────────────────────────────────────────────────────────────────
+  # Uncomment to run the API in Docker instead of `npm run start:api`
+  # api:
+  #   build:
+  #     context: ./api
+  #     dockerfile: Dockerfile
+  #   container_name: rake-api
+  #   depends_on:
+  #     mysql:
+  #       condition: service_healthy
+  #   ports:
+  #     - '5000:5000'
+  #   environment:
+  #     DB_HOST: mysql        # Docker service name, not localhost
+  #     DB_USER: root
+  #     DB_PASSWORD: root
+  #     DB_NAME: rake
+  #     DB_PORT: '3306'
+  #     PORT: '5000'
+  #     CORS_ORIGIN: 'http://localhost:5173'
+  #   restart: unless-stopped
+
+volumes:
+  rake_mysql_data:
