@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import TopBar, { type Page } from './components/TopBar';
-import MapView from './components/MapView';
+import TopBar, { type Page, type Theme } from './components/TopBar';
 import PlaybackView from './components/PlaybackView';
 import LivePage from './components/pages/LivePage';
 import FleetPage from './components/pages/FleetPage';
@@ -16,11 +15,14 @@ import type {
   TatBucket, IdleByZone, PositionEvent, ActivityEvent,
 } from './types';
 
-const KPI_POLL_MS       = 15_000;
-const CHART_POLL_MS     = 30_000;
-const IDLE_ALERT_SECS   = 300;
-const IDLE_COOLDOWN_MS  = 120_000;
+// ── Constants ──────────────────────────────────────────────────
+// Slower polling so data updates are readable (not flickering)
+const KPI_POLL_MS      = 60_000;   // KPIs refresh every 60 s
+const CHART_POLL_MS    = 90_000;   // Charts refresh every 90 s
+const IDLE_ALERT_SECS  = 300;
+const IDLE_COOLDOWN_MS = 120_000;
 
+// ── Helpers ────────────────────────────────────────────────────
 function toAlertItem(a: Alert, idx: number): AlertItem {
   const mins = Math.round((a.valueSeconds ?? 0) / 60);
   const reason =
@@ -34,27 +36,42 @@ function toAlertItem(a: Alert, idx: number): AlertItem {
   };
 }
 
+// MySQL DECIMAL cols come back as strings — parse to numbers so .toFixed() works
+function normaliseRake(r: Rake): Rake {
+  return {
+    ...r,
+    lat:          r.lat          != null ? parseFloat(String(r.lat))   : null,
+    lng:          r.lng          != null ? parseFloat(String(r.lng))   : null,
+    speed:        r.speed        != null ? parseFloat(String(r.speed)) : null,
+    heading:      r.heading      != null ? parseFloat(String(r.heading)): null,
+    dwellSeconds: Number(r.dwellSeconds ?? 0),
+    idleSeconds:  Number(r.idleSeconds  ?? 0),
+    is_delayed:   Number(r.is_delayed   ?? 0),
+    stale:        Number(r.stale        ?? 0),
+  };
+}
+
+// ── App ────────────────────────────────────────────────────────
 export default function App() {
-  const [page,       setPage]       = useState<Page>('live');
-  const [rakes,      setRakes]      = useState<Rake[]>([]);
-  const [zones,      setZones]      = useState<ZoneFeatureCollection | null>(null);
-  const [kpis,       setKpis]       = useState<KPIs | null>(null);
-  const [alerts,     setAlerts]     = useState<AlertItem[]>([]);
-  const [tatDist,    setTatDist]    = useState<TatBucket[]>([]);
-  const [idleByZone, setIdleByZone] = useState<IdleByZone[]>([]);
-  const [connected,  setConnected]  = useState(false);
+  const [theme,       setTheme]       = useState<Theme>('light');
+  const [page,        setPage]        = useState<Page>('live');
+  const [rakes,       setRakes]       = useState<Rake[]>([]);
+  const [zones,       setZones]       = useState<ZoneFeatureCollection | null>(null);
+  const [kpis,        setKpis]        = useState<KPIs | null>(null);
+  const [alerts,      setAlerts]      = useState<AlertItem[]>([]);
+  const [tatDist,     setTatDist]     = useState<TatBucket[]>([]);
+  const [idleByZone,  setIdleByZone]  = useState<IdleByZone[]>([]);
+  const [connected,   setConnected]   = useState(false);
   const [activityLog, setActivityLog] = useState<ActivityEvent[]>([]);
 
-  // Lazy-mount PlaybackView — initialise Leaflet only when first visited
+  // Lazy-mount Playback — Leaflet must initialise inside a visible container
   const [playbackMounted, setPlaybackMounted] = useState(false);
   useEffect(() => { if (page === 'playback') setPlaybackMounted(true); }, [page]);
 
   const isDelayedRef     = useRef(new Map<string, boolean>());
   const lastIdleAlertRef = useRef(new Map<string, number>());
 
-  // ---------------------------------------------------------------------------
-  // Initial load
-  // ---------------------------------------------------------------------------
+  // Initial data load
   useEffect(() => {
     void fetchRakes().then(raw => setRakes(raw.map(normaliseRake))).catch(() => {});
     void fetchZones().then(setZones).catch(() => {});
@@ -64,14 +81,9 @@ export default function App() {
     void fetchIdleByZone().then(setIdleByZone).catch(() => {});
   }, []);
 
-  // ---------------------------------------------------------------------------
-  // Polling
-  // ---------------------------------------------------------------------------
+  // Polling — KPIs every 15s, charts every 30s
   useEffect(() => {
-    const kpiT = setInterval(
-      () => void fetchKpis().then(setKpis).catch(() => {}),
-      KPI_POLL_MS,
-    );
+    const kpiT   = setInterval(() => void fetchKpis().then(setKpis).catch(() => {}), KPI_POLL_MS);
     const chartT = setInterval(() => {
       void fetchTatDist().then(setTatDist).catch(() => {});
       void fetchIdleByZone().then(setIdleByZone).catch(() => {});
@@ -79,9 +91,7 @@ export default function App() {
     return () => { clearInterval(kpiT); clearInterval(chartT); };
   }, []);
 
-  // ---------------------------------------------------------------------------
-  // Socket.io
-  // ---------------------------------------------------------------------------
+  // Socket.io — live position updates + alert accumulation
   useEffect(() => {
     socket.connect();
     socket.on('connect',    () => setConnected(true));
@@ -102,43 +112,33 @@ export default function App() {
       if (ev.delayed && !wasDelayed) {
         isDelayedRef.current.set(ev.rakeId, true);
         setKpis(prev => prev ? { ...prev, delayedCount: prev.delayedCount + 1 } : prev);
-        pushAlert({
-          id: `live-delay-${ev.rakeId}-${Date.now()}`,
-          type: 'delay', rakeId: ev.rakeId, zoneId: ev.zoneId,
-          timestamp: new Date().toISOString(), valueSeconds: ev.dwellSeconds,
+        pushAlert({ id: `live-delay-${ev.rakeId}-${Date.now()}`, type: 'delay',
+          rakeId: ev.rakeId, zoneId: ev.zoneId, timestamp: new Date().toISOString(),
+          valueSeconds: ev.dwellSeconds,
           reason: `Dwell exceeded zone limit (${Math.floor(ev.dwellSeconds / 60)}m)`,
-          isLive: true,
-        });
+          isLive: true, lat: ev.lat, lng: ev.lng });
       }
       if (!ev.delayed) isDelayedRef.current.set(ev.rakeId, false);
 
       if (ev.idleSeconds > IDLE_ALERT_SECS) {
-        const lastFired = lastIdleAlertRef.current.get(ev.rakeId) ?? 0;
-        if (Date.now() - lastFired > IDLE_COOLDOWN_MS) {
+        const last = lastIdleAlertRef.current.get(ev.rakeId) ?? 0;
+        if (Date.now() - last > IDLE_COOLDOWN_MS) {
           lastIdleAlertRef.current.set(ev.rakeId, Date.now());
-          pushAlert({
-            id: `live-idle-${ev.rakeId}-${Date.now()}`,
-            type: 'idle', rakeId: ev.rakeId, zoneId: ev.zoneId,
-            timestamp: new Date().toISOString(), valueSeconds: ev.idleSeconds,
-            reason: `Idle for ${Math.floor(ev.idleSeconds / 60)}m in ${ev.zoneId ?? 'zone'}`,
-            isLive: true,
-          });
+          pushAlert({ id: `live-idle-${ev.rakeId}-${Date.now()}`, type: 'idle',
+            rakeId: ev.rakeId, zoneId: ev.zoneId, timestamp: new Date().toISOString(),
+            valueSeconds: ev.idleSeconds,
+            reason: `Idle for ${Math.floor(ev.idleSeconds / 60)}m in ${ev.zoneId ?? 'zone'}`, isLive: true });
         }
       }
       if (!ev.zoneId) lastIdleAlertRef.current.delete(ev.rakeId);
     });
 
     const offStale = onStale(ev => {
-      setRakes(prev => prev.map(r =>
-        r.rakeId === ev.rakeId ? { ...r, stale: 1 } : r
-      ));
-      pushAlert({
-        id: `live-stale-${ev.rakeId}-${Date.now()}`,
-        type: 'stale', rakeId: ev.rakeId, zoneId: null,
-        timestamp: new Date().toISOString(), valueSeconds: ev.secsSinceLastPing,
-        reason: `No GPS signal for ${Math.round(ev.secsSinceLastPing / 60)}m`,
-        isLive: true,
-      });
+      setRakes(prev => prev.map(r => r.rakeId === ev.rakeId ? { ...r, stale: 1 } : r));
+      pushAlert({ id: `live-stale-${ev.rakeId}-${Date.now()}`, type: 'stale',
+        rakeId: ev.rakeId, zoneId: null, timestamp: new Date().toISOString(),
+        valueSeconds: ev.secsSinceLastPing,
+        reason: `No GPS signal for ${Math.round(ev.secsSinceLastPing / 60)}m`, isLive: true });
     });
 
     const offActivity = onActivity((ev: ActivityEvent) => {
@@ -152,51 +152,48 @@ export default function App() {
     setAlerts(prev => [item, ...prev].slice(0, 60));
   }
 
-  // ---------------------------------------------------------------------------
-  // Render
-  // ---------------------------------------------------------------------------
+  // ── Render ─────────────────────────────────────────────────────
   return (
-    <div className="flex flex-col h-screen bg-gray-900 text-gray-100 overflow-hidden">
-      <TopBar page={page} onPageChange={setPage} connected={connected} />
+    <div
+      data-theme={theme}
+      style={{
+        display: 'flex', flexDirection: 'column',
+        height: '100vh', overflow: 'hidden',
+        background: 'var(--bg)', color: 'var(--text)',
+        fontFamily: "'IBM Plex Sans', sans-serif",
+      }}
+    >
+      <TopBar
+        page={page} onPageChange={setPage}
+        connected={connected} theme={theme}
+        onThemeToggle={() => setTheme(t => t === 'dark' ? 'light' : 'dark')}
+      />
 
-      {/* ── Non-playback pages: persistent map + right content panel ── */}
-      <div className={`flex flex-1 overflow-hidden ${page === 'playback' ? 'hidden' : ''}`}>
+      {/* Main content area — full height below the top bar */}
+      <div style={{ flex: 1, overflow: 'hidden', background: 'var(--bg)' }}>
 
-        {/* LEFT: Live map — always visible */}
-        <div className="flex-1 relative min-h-0">
-          <MapView zones={zones} rakes={rakes} />
-        </div>
+        {/* LIVE: 25% mini-map + 75% dashboard content */}
+        {page === 'live' && (
+          <LivePage
+            kpis={kpis} rakes={rakes} zones={zones}
+            tatDist={tatDist} idleByZone={idleByZone}
+            alerts={alerts} theme={theme}
+            activityLog={activityLog}
+          />
+        )}
 
-        {/* RIGHT: Page-specific content */}
-        <div className="w-[40%] min-w-[320px] max-w-[520px] flex flex-col bg-gray-800 border-l border-gray-700 overflow-hidden">
-          {page === 'live'      && <LivePage      kpis={kpis} rakes={rakes} />}
-          {page === 'fleet'     && <FleetPage     rakes={rakes} />}
-          {page === 'analytics' && <AnalyticsPage tatDist={tatDist} idleByZone={idleByZone} kpis={kpis} rakes={rakes} />}
-          {page === 'alerts'    && <AlertsPage    alerts={alerts} activityLog={activityLog} />}
-        </div>
+        {/* FLEET, ANALYTICS, ALERTS: full-width, no map */}
+        {page === 'fleet'     && <FleetPage rakes={rakes} />}
+        {page === 'analytics' && <AnalyticsPage tatDist={tatDist} idleByZone={idleByZone} kpis={kpis} rakes={rakes} theme={theme} />}
+        {page === 'alerts'    && <AlertsPage alerts={alerts} activityLog={activityLog} />}
+
+        {/* PLAYBACK: full-width with its own map, lazy-mounted */}
+        {playbackMounted && (
+          <div style={{ height: '100%', display: page === 'playback' ? 'block' : 'none' }}>
+            <PlaybackView zones={zones} rakes={rakes} theme={theme} />
+          </div>
+        )}
       </div>
-
-      {/* ── Playback page: full-width with its own map ── */}
-      {playbackMounted && (
-        <div className={`flex flex-1 overflow-hidden ${page !== 'playback' ? 'hidden' : ''}`}>
-          <PlaybackView zones={zones} rakes={rakes} />
-        </div>
-      )}
     </div>
   );
-}
-
-// MySQL DECIMAL cols come back as strings — normalise to numbers
-function normaliseRake(r: Rake): Rake {
-  return {
-    ...r,
-    lat:          r.lat          != null ? parseFloat(String(r.lat))          : null,
-    lng:          r.lng          != null ? parseFloat(String(r.lng))          : null,
-    speed:        r.speed        != null ? parseFloat(String(r.speed))        : null,
-    heading:      r.heading      != null ? parseFloat(String(r.heading))      : null,
-    dwellSeconds: r.dwellSeconds != null ? Number(r.dwellSeconds)             : 0,
-    idleSeconds:  r.idleSeconds  != null ? Number(r.idleSeconds)              : 0,
-    is_delayed:   Number(r.is_delayed  ?? 0),
-    stale:        Number(r.stale       ?? 0),
-  };
 }

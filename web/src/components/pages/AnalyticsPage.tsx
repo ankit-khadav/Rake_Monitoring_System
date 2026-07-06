@@ -1,198 +1,203 @@
 import { useMemo } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
-  Cell, LineChart, Line, PieChart, Pie, Legend,
+  Cell, PieChart, Pie,
 } from 'recharts';
 import type { KPIs, TatBucket, IdleByZone, Rake } from '../../types';
+import { fmtScaled, SCALE } from '../../utils/scale';
+import type { Theme } from '../TopBar';
 
-const PALETTE = ['#3b82f6', '#f59e0b', '#8b5cf6', '#10b981', '#ef4444', '#06b6d4'];
-const TIP = { background: '#1f2937', border: '1px solid #374151', color: '#f3f4f6', fontSize: 11 };
+const PALETTE = ['#B45309', '#1E40AF', '#065F46', '#4C1D95', '#9B1C1C'];
 
-function fmtTime(secs: number | null | undefined): string {
-  const s = Number(secs ?? 0);
+function getTip(theme: Theme) {
+  return {
+    background:   theme === 'dark' ? '#111420' : '#FAFAF8',
+    border:       `1px solid ${theme === 'dark' ? '#252A3E' : '#D8D3CB'}`,
+    color:        theme === 'dark' ? '#C8D0DC' : '#1A1814',
+    fontSize:     11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: '5px',
+  };
+}
+
+const fmt = (n: number | null | undefined): string => {
+  const s = Number(n ?? 0);
   if (!s || isNaN(s) || s <= 0) return '—';
-  if (s < 60) return `${Math.round(s)}s`;
+  if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
-}
+};
 
-interface Props {
-  tatDist:    TatBucket[];
-  idleByZone: IdleByZone[];
-  kpis:       KPIs | null;
-  rakes:      Rake[];
-}
+interface Props { tatDist: TatBucket[]; idleByZone: IdleByZone[]; kpis: KPIs | null; rakes: Rake[]; theme: Theme }
 
-export default function AnalyticsPage({ tatDist, idleByZone, kpis, rakes }: Props) {
+export default function AnalyticsPage({ tatDist, idleByZone, kpis, rakes, theme }: Props) {
+  const tip    = getTip(theme);
+  const axTick = { fill: 'var(--text-2)' as string, fontSize: 10, fontFamily: 'IBM Plex Mono' };
 
-  // Zone occupancy — how many rakes are in each zone right now
-  const zoneOccupancy = useMemo(() => {
-    const map: Record<string, number> = {};
-    rakes.forEach(r => { if (r.zoneId) map[r.zoneId] = (map[r.zoneId] ?? 0) + 1; });
-    return Object.entries(map).map(([name, count]) => ({ name, count }));
+  const zoneOcc = useMemo(() => {
+    const m: Record<string, number> = {};
+    rakes.forEach(r => { if (r.zoneId) m[r.zoneId] = (m[r.zoneId] ?? 0) + 1; });
+    return Object.entries(m).map(([name, count]) => ({ name, count }));
   }, [rakes]);
 
-  // Status breakdown pie data
-  const statusBreakdown = useMemo(() => {
-    const map: Record<string, number> = {};
-    rakes.forEach(r => { map[r.status] = (map[r.status] ?? 0) + 1; });
-    return Object.entries(map).map(([name, value]) => ({ name, value }));
+  const statusData = useMemo(() => {
+    const m: Record<string, number> = {};
+    rakes.forEach(r => { m[r.status] = (m[r.status] ?? 0) + 1; });
+    return Object.entries(m).map(([name, value]) => ({ name, value }));
   }, [rakes]);
 
-  // Idle data in minutes for display
-  const idleData = idleByZone.map(z => ({
-    zoneId: z.zoneId,
-    idleMin: Math.round(Number(z.idleSeconds) / 60),
+  // Scale chart values so axes show realistic minutes (×SCALE)
+  const idleMin = idleByZone.map(z => ({
+    name: z.zoneId, value: Math.round(Number(z.idleSeconds) * SCALE / 60),
   }));
 
+  const tatDwells = rakes.map(r => ({
+    name: r.rakeId,
+    dwell: Math.round(Number(r.dwellSeconds) * SCALE / 60),
+    idle:  Math.round(Number(r.idleSeconds)  * SCALE / 60),
+  })).filter(r => r.dwell > 0 || r.idle > 0);
+
+  const avg      = Number(kpis?.avgTatSeconds ?? 0);
+  const baseline = Number(kpis?.baselineTatSeconds ?? 0);
+  const diff     = avg - baseline;
+  const pct      = baseline > 0 ? Math.abs(Math.round(diff / baseline * 100)) : 0;
+
   return (
-    <div className="flex flex-col gap-5 p-4 overflow-y-auto">
-      {/* Header */}
-      <div>
-        <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider">Analytics & Performance</h2>
-        <p className="text-xs text-gray-500 mt-0.5">TAT metrics, zone efficiency, and fleet breakdown</p>
+    <div style={{ height: '100%', overflowY: 'auto', fontFamily: "'IBM Plex Sans', sans-serif" }}>
+
+      {/* ── Header ── */}
+      <div style={{ padding: '20px 28px 16px', borderBottom: '1px solid var(--border)', background: 'var(--surface)', position: 'sticky', top: 0, zIndex: 10 }}>
+        <h1 style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: 'var(--text)', letterSpacing: '-0.02em' }}>Analytics</h1>
+        <p style={{ margin: '3px 0 0', fontSize: '12px', color: 'var(--text-2)' }}>TAT performance, zone efficiency and fleet breakdown</p>
       </div>
 
-      {/* Summary stat cards */}
-      <div className="grid grid-cols-3 gap-2">
-        <StatCard label="Avg TAT Today"  value={fmtTime(kpis?.avgTatSeconds)}      accent="text-amber-400" />
-        <StatCard label="TAT Baseline"   value={fmtTime(kpis?.baselineTatSeconds)} accent="text-gray-300" />
-        <StatCard label="Total Idle"     value={fmtTime(kpis?.totalIdleSeconds)}   accent="text-violet-400" />
-      </div>
+      <div style={{ padding: '20px 28px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
 
-      {/* TAT Distribution */}
-      <ChartCard title="TAT Distribution" subtitle="Completed turnaround events by duration bucket">
-        {tatDist.length === 0 || tatDist.every(b => b.count === 0) ? (
-          <EmptyChart msg="No completed TAT events yet — wait for rakes to exit zones" />
-        ) : (
-          <ResponsiveContainer width="100%" height={160}>
-            <BarChart data={tatDist} margin={{ top: 4, right: 8, bottom: 4, left: 0 }}>
-              <XAxis dataKey="bucket" tick={{ fill: '#9ca3af', fontSize: 10 }} />
-              <YAxis tick={{ fill: '#9ca3af', fontSize: 10 }} allowDecimals={false} />
-              <Tooltip contentStyle={TIP} />
-              <Bar dataKey="count" fill="#3b82f6" radius={[4, 4, 0, 0]}>
-                {tatDist.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        )}
-      </ChartCard>
-
-      {/* Idle by Zone */}
-      <ChartCard title="Idle Time by Zone" subtitle="Total minutes rakes spent idle in each zone">
-        {idleData.length === 0 ? (
-          <EmptyChart msg="No idle data yet" />
-        ) : (
-          <ResponsiveContainer width="100%" height={140}>
-            <BarChart data={idleData} margin={{ top: 4, right: 8, bottom: 4, left: 0 }}>
-              <XAxis dataKey="zoneId" tick={{ fill: '#9ca3af', fontSize: 10 }} />
-              <YAxis tick={{ fill: '#9ca3af', fontSize: 10 }} />
-              <Tooltip formatter={(v: unknown) => [`${String(v)}m`, 'Idle']} contentStyle={TIP} />
-              <Bar dataKey="idleMin" radius={[4, 4, 0, 0]}>
-                {idleData.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        )}
-      </ChartCard>
-
-      {/* Zone Occupancy */}
-      <ChartCard title="Live Zone Occupancy" subtitle="Number of rakes currently inside each zone">
-        {zoneOccupancy.length === 0 ? (
-          <EmptyChart msg="No rakes currently in any zone" />
-        ) : (
-          <ResponsiveContainer width="100%" height={130}>
-            <BarChart data={zoneOccupancy} margin={{ top: 4, right: 8, bottom: 4, left: 0 }}>
-              <XAxis dataKey="name" tick={{ fill: '#9ca3af', fontSize: 10 }} />
-              <YAxis tick={{ fill: '#9ca3af', fontSize: 10 }} allowDecimals={false} />
-              <Tooltip contentStyle={TIP} />
-              <Bar dataKey="count" fill="#10b981" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        )}
-      </ChartCard>
-
-      {/* Fleet Status Breakdown */}
-      <ChartCard title="Fleet Status Breakdown" subtitle="Distribution of rakes by current operational status">
-        {statusBreakdown.length === 0 ? (
-          <EmptyChart msg="No rakes loaded" />
-        ) : (
-          <div className="flex items-center gap-4">
-            <ResponsiveContainer width="50%" height={140}>
-              <PieChart>
-                <Pie data={statusBreakdown} dataKey="value" nameKey="name"
-                  cx="50%" cy="50%" outerRadius={55} paddingAngle={3}>
-                  {statusBreakdown.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
-                </Pie>
-                <Tooltip contentStyle={TIP} />
-              </PieChart>
-            </ResponsiveContainer>
-            <div className="flex flex-col gap-1.5">
-              {statusBreakdown.map((s, i) => (
-                <div key={s.name} className="flex items-center gap-2 text-xs">
-                  <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: PALETTE[i % PALETTE.length] }} />
-                  <span className="capitalize text-gray-300">{s.name}</span>
-                  <span className="font-bold text-white ml-auto pl-4">{s.value}</span>
-                </div>
-              ))}
+        {/* ── Summary stat row ── */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px' }}>
+          {[
+            { label: 'Avg TAT Today',    value: fmtScaled(kpis?.avgTatSeconds),
+              sub: baseline > 0 && avg > 0 ? `${diff > 60 ? '↑' : '↓'}${pct}% vs baseline` : 'no comparison yet',
+              color: diff > 60 ? 'var(--red)' : 'var(--accent)' },
+            { label: 'Baseline TAT',     value: fmtScaled(kpis?.baselineTatSeconds), sub: 'historical average', color: 'var(--text-2)' },
+            { label: 'Total Idle Today', value: fmtScaled(kpis?.totalIdleSeconds),   sub: 'across all zones',  color: 'var(--violet)' },
+            { label: 'Delayed Rakes',    value: String(kpis?.delayedCount ?? '—'), sub: 'currently over dwell limit',
+              color: Number(kpis?.delayedCount) > 0 ? 'var(--red)' : 'var(--green)' },
+          ].map(s => (
+            <div key={s.label} className="card" style={{ padding: '14px 16px' }}>
+              <div className="label" style={{ marginBottom: '5px' }}>{s.label}</div>
+              <div className="val" style={{ fontSize: '22px', fontWeight: 600, color: s.color, lineHeight: 1 }}>{s.value}</div>
+              <div style={{ fontSize: '11px', color: 'var(--text-2)', marginTop: '5px' }}>{s.sub}</div>
             </div>
-          </div>
+          ))}
+        </div>
+
+        {/* ── Chart grid (2x2) ── */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+
+          {/* TAT Distribution */}
+          <ChartCard title="TAT Distribution" sub="Completed zone events by duration bucket">
+            {tatDist.every(b => b.count === 0)
+              ? <Empty text="No completed events — waiting for rakes to exit zones" />
+              : <ResponsiveContainer width="100%" height={200}>
+                  <BarChart data={tatDist} margin={{ top: 4, right: 4, bottom: 4, left: -18 }}>
+                    <XAxis dataKey="bucket" tick={axTick} axisLine={false} tickLine={false} />
+                    <YAxis tick={axTick} axisLine={false} tickLine={false} allowDecimals={false} />
+                    <Tooltip contentStyle={tip} cursor={{ fill: 'var(--accent-bg)' }} />
+                    <Bar dataKey="count" radius={[3, 3, 0, 0]} maxBarSize={40}>
+                      {tatDist.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} fillOpacity={0.88} />)}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+            }
+          </ChartCard>
+
+          {/* Idle by Zone */}
+          <ChartCard title="Idle Time by Zone" sub="Total idle minutes per yard today">
+            {idleMin.length === 0
+              ? <Empty text="No idle data yet" />
+              : <ResponsiveContainer width="100%" height={200}>
+                  <BarChart data={idleMin} margin={{ top: 4, right: 4, bottom: 4, left: -18 }}>
+                    <XAxis dataKey="name" tick={{ ...axTick, fontSize: 9 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={axTick} axisLine={false} tickLine={false} />
+                    <Tooltip formatter={(v: unknown) => [`${v}m`, 'Idle']} contentStyle={tip} cursor={{ fill: 'var(--accent-bg)' }} />
+                    <Bar dataKey="value" fill="var(--violet)" fillOpacity={0.85} radius={[3, 3, 0, 0]} maxBarSize={48} />
+                  </BarChart>
+                </ResponsiveContainer>
+            }
+          </ChartCard>
+
+          {/* Zone Occupancy */}
+          <ChartCard title="Live Zone Occupancy" sub="Number of rakes currently inside each zone">
+            {zoneOcc.length === 0
+              ? <Empty text="No rakes inside zones right now" />
+              : <ResponsiveContainer width="100%" height={200}>
+                  <BarChart data={zoneOcc} margin={{ top: 4, right: 4, bottom: 4, left: -18 }}>
+                    <XAxis dataKey="name" tick={{ ...axTick, fontSize: 9 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={axTick} axisLine={false} tickLine={false} allowDecimals={false} />
+                    <Tooltip contentStyle={tip} cursor={{ fill: 'var(--accent-bg)' }} />
+                    <Bar dataKey="count" fill="var(--green)" fillOpacity={0.85} radius={[3, 3, 0, 0]} maxBarSize={48} />
+                  </BarChart>
+                </ResponsiveContainer>
+            }
+          </ChartCard>
+
+          {/* Status Breakdown */}
+          <ChartCard title="Fleet Status" sub="Operational status distribution">
+            {statusData.length === 0
+              ? <Empty text="No rakes loaded" />
+              : <div style={{ display: 'flex', alignItems: 'center', gap: '20px', padding: '10px 0' }}>
+                  <ResponsiveContainer width={160} height={160}>
+                    <PieChart>
+                      <Pie data={statusData} dataKey="value" cx="50%" cy="50%" outerRadius={64} innerRadius={36} paddingAngle={3}>
+                        {statusData.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
+                      </Pie>
+                      <Tooltip contentStyle={tip} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {statusData.map((s, i) => (
+                      <div key={s.name} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span style={{ width: '8px', height: '8px', borderRadius: '2px', background: PALETTE[i % PALETTE.length], flexShrink: 0 }} />
+                        <span style={{ flex: 1, fontSize: '12px', color: 'var(--text)', textTransform: 'capitalize' }}>{s.name}</span>
+                        <span style={{ fontFamily: 'IBM Plex Mono, monospace', fontSize: '14px', fontWeight: 600, color: PALETTE[i % PALETTE.length] }}>{s.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+            }
+          </ChartCard>
+        </div>
+
+        {/* ── Per-rake dwell vs idle chart ── */}
+        {tatDwells.length > 0 && (
+          <ChartCard title="Dwell vs Idle per Rake" sub="Current dwell (amber) and idle time (violet) in minutes">
+            <ResponsiveContainer width="100%" height={180}>
+              <BarChart data={tatDwells} margin={{ top: 4, right: 4, bottom: 4, left: -18 }}>
+                <XAxis dataKey="name" tick={{ ...axTick, fontFamily: 'IBM Plex Mono' }} axisLine={false} tickLine={false} />
+                <YAxis tick={axTick} axisLine={false} tickLine={false} />
+                <Tooltip formatter={(v: unknown, n: unknown) => [`${v}m`, n === 'dwell' ? 'Dwell' : 'Idle']} contentStyle={tip} cursor={{ fill: 'var(--accent-bg)' }} />
+                <Bar dataKey="dwell" fill="var(--accent)" fillOpacity={0.85} radius={[3, 3, 0, 0]} maxBarSize={20} />
+                <Bar dataKey="idle"  fill="var(--violet)" fillOpacity={0.85} radius={[3, 3, 0, 0]} maxBarSize={20} />
+              </BarChart>
+            </ResponsiveContainer>
+          </ChartCard>
         )}
-      </ChartCard>
-
-      {/* Per-rake dwell breakdown table */}
-      <ChartCard title="Per-Rake Dwell & Idle" subtitle="Current dwell and accumulated idle time per rake">
-        <table className="w-full text-xs border-collapse mt-1">
-          <thead>
-            <tr className="text-gray-500 text-left">
-              <th className="pb-1.5 pr-3">Rake</th>
-              <th className="pb-1.5 pr-3">Zone</th>
-              <th className="pb-1.5 pr-3">Dwell</th>
-              <th className="pb-1.5">Idle</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-700/40">
-            {rakes.map(r => (
-              <tr key={r.rakeId} className="text-gray-300">
-                <td className="py-1.5 pr-3 font-mono font-bold text-white">{r.rakeId}</td>
-                <td className="py-1.5 pr-3 truncate max-w-[90px]">{r.zoneId ?? <span className="text-gray-500">—</span>}</td>
-                <td className={`py-1.5 pr-3 tabular-nums ${Number(r.dwellSeconds) > 0 ? 'text-amber-300' : 'text-gray-500'}`}>
-                  {Number(r.dwellSeconds) > 0 ? `${Math.floor(Number(r.dwellSeconds)/60)}m` : '—'}
-                </td>
-                <td className={`py-1.5 tabular-nums ${Number(r.idleSeconds) > 0 ? 'text-violet-300' : 'text-gray-500'}`}>
-                  {Number(r.idleSeconds) > 0 ? `${Math.floor(Number(r.idleSeconds)/60)}m` : '—'}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </ChartCard>
+      </div>
     </div>
   );
 }
 
-// ---------------------------------------------------------------------------
-function StatCard({ label, value, accent }: { label: string; value: string; accent: string }) {
+function ChartCard({ title, sub, children }: { title: string; sub: string; children: React.ReactNode }) {
   return (
-    <div className="bg-gray-700/40 rounded-xl p-3 border border-gray-600/20 text-center">
-      <div className="text-[10px] text-gray-400 mb-1 uppercase tracking-wide">{label}</div>
-      <div className={`text-lg font-bold ${accent}`}>{value}</div>
-    </div>
-  );
-}
-
-function ChartCard({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
-  return (
-    <div className="bg-gray-700/30 rounded-xl border border-gray-600/20 p-4">
-      <div className="mb-3">
-        <div className="text-xs font-semibold text-gray-200">{title}</div>
-        <div className="text-[10px] text-gray-500 mt-0.5">{subtitle}</div>
+    <div className="card" style={{ padding: '16px 18px' }}>
+      <div style={{ marginBottom: '10px' }}>
+        <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)' }}>{title}</div>
+        <div className="label" style={{ marginTop: '2px' }}>{sub}</div>
       </div>
       {children}
     </div>
   );
 }
 
-function EmptyChart({ msg }: { msg: string }) {
-  return <div className="text-xs text-gray-500 text-center py-4">{msg}</div>;
+function Empty({ text }: { text: string }) {
+  return <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-2)', padding: '20px 0', textAlign: 'center' }}>{text}</p>;
 }

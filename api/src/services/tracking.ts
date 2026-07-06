@@ -101,7 +101,11 @@ export async function ingest(raw: unknown): Promise<EnrichedEvent> {
   // 4. Zone transition / TAT logic
   const io = getIo();
   const emitActivity = (type: string, detail: string) =>
-    io.emit('activity', { ts: new Date().toISOString(), type, rakeId: ping.rakeId, zoneId: currentZoneId, detail });
+    io.emit('activity', {
+      ts: new Date().toISOString(), type,
+      rakeId: ping.rakeId, zoneId: currentZoneId, detail,
+      lat: ping.lat, lng: ping.lng,  // include position for alert display
+    });
 
   if (currentZoneId !== prevZoneId) {
     // --- Close previous open TAT event ---
@@ -124,6 +128,9 @@ export async function ingest(raw: unknown): Promise<EnrichedEvent> {
         ts: new Date().toISOString(), type: 'zone_exit',
         rakeId: ping.rakeId, zoneId: prevZoneId,
         detail: `${ping.rakeId} exited ${prevZoneId} (dwell ${Math.floor(dwell/60)}m ${dwell%60}s)`,
+        dwell,                 // raw dwell seconds for the "Recently Departed" panel
+        wasDelayed: wasDelayedOnExit,
+        lat: ping.lat, lng: ping.lng,
       });
       state.wasDelayed = false;
     }
@@ -131,6 +138,16 @@ export async function ingest(raw: unknown): Promise<EnrichedEvent> {
     // --- Open new TAT event for entered zone ---
     let newTatId: number | null = null;
     if (currentZoneId !== null && currentZoneDbId !== null) {
+      // Defensive: close any lingering open events for this rake first, so there
+      // is never more than ONE open event per rake (orphans from a prior run or a
+      // missed exit would otherwise keep the rake "stuck" inside an old zone).
+      await pool.execute(
+        `UPDATE tat_events
+         SET exitAt = ?, dwellSeconds = TIMESTAMPDIFF(SECOND, entryAt, ?)
+         WHERE rakeId = ? AND exitAt IS NULL`,
+        [toMysqlDatetime(ping.timestamp), toMysqlDatetime(ping.timestamp), ping.rakeId]
+      );
+
       const [result] = await pool.execute(
         `INSERT INTO tat_events (rakeId, zoneId, entryAt, idleSeconds, is_delayed)
          VALUES (?, ?, ?, 0, FALSE)`,
@@ -194,6 +211,24 @@ export async function ingest(raw: unknown): Promise<EnrichedEvent> {
     delayed: dwellSeconds > state.zoneExpectedDwellMinutes * 60,
     stale: false
   };
+}
+
+// ---------------------------------------------------------------------------
+// Startup cleanup — close orphaned open tat_events left over from a previous run.
+// On restart the in-memory state is wiped, so any event still open (exitAt NULL)
+// can never be closed by the normal flow and would keep a rake "stuck" inside a
+// zone forever in GET /api/rakes. We close them at their entry time (zero dwell).
+// ---------------------------------------------------------------------------
+export async function closeOrphanedEvents(): Promise<void> {
+  const pool = getPool();
+  const [result] = await pool.execute(
+    `UPDATE tat_events
+     SET exitAt = entryAt, dwellSeconds = 0
+     WHERE exitAt IS NULL`
+  ) as [ResultSetHeader, unknown];
+  if (result.affectedRows > 0) {
+    console.log(`Closed ${result.affectedRows} orphaned open tat_events from previous run`);
+  }
 }
 
 // ---------------------------------------------------------------------------

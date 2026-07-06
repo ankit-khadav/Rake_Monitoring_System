@@ -25,7 +25,8 @@ export default function PlaybackTrailLayer({ positionsMap, currentTime }: Props)
       // All recorded points up to currentTime
       const trail = positions
         .filter(p => new Date(p.timestamp).getTime() <= currentTime)
-        .map(p => [p.lat, p.lng] as [number, number]);
+        // Force Number() — MySQL DECIMAL arrives as string
+        .map(p => [Number(p.lat), Number(p.lng)] as [number, number]);
 
       if (lines.has(rakeId)) {
         lines.get(rakeId)!.setLatLngs(trail);

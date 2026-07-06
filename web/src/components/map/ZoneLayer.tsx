@@ -1,46 +1,41 @@
 import { Polygon, Tooltip } from 'react-leaflet';
 import type { ZoneFeatureCollection } from '../../types';
 
-// Distinct colour per zone — matches the status colour theme loosely
-const ZONE_PALETTE: Record<string, string> = {
-  'LOADING-YARD-1': '#f59e0b',
-  'SIDING-A':       '#3b82f6',
-  'DISPATCH-YARD':  '#10b981',
+const ZONES: Record<string, { stroke: string; fill: string }> = {
+  'LOADING-YARD-1': { stroke: '#F59E0B', fill: 'rgba(245,158,11,0.08)'  },
+  'SIDING-A':       { stroke: '#3B82F6', fill: 'rgba(59,130,246,0.08)'  },
+  'DISPATCH-YARD':  { stroke: '#10B981', fill: 'rgba(16,185,129,0.08)'  },
 };
-
-function zoneColor(name: string): string {
-  return ZONE_PALETTE[name] ?? '#9ca3af';
+function zoneStyle(name: string) {
+  return ZONES[name] ?? { stroke: '#64748B', fill: 'rgba(100,116,139,0.06)' };
 }
 
-interface Props {
-  zones: ZoneFeatureCollection | null;
-}
+interface Props { zones: ZoneFeatureCollection | null }
 
 export default function ZoneLayer({ zones }: Props) {
   if (!zones) return null;
-
   return (
     <>
       {zones.features.map(f => {
-        // GeoJSON [lng, lat] → Leaflet [lat, lng]
         const positions = f.geometry.coordinates[0].map(
           ([lng, lat]) => [lat, lng] as [number, number]
         );
-        const color = zoneColor(f.properties.zoneId);
+        const { stroke, fill } = zoneStyle(f.properties.zoneId);
         return (
           <Polygon
             key={f.properties.zoneId}
             positions={positions}
             pathOptions={{
-              color,
-              fillColor: color,
-              fillOpacity: 0.15,
-              weight: 2,
+              color: stroke,
+              fillColor: fill,
+              fillOpacity: 1,
+              weight: 1.5,
               dashArray: '6 4',
+              opacity: 0.9,
             }}
           >
             <Tooltip permanent direction="center">
-              <span style={{ fontSize: 11, fontWeight: 600, color }}>{f.properties.zoneId}</span>
+              {f.properties.zoneId}
             </Tooltip>
           </Polygon>
         );

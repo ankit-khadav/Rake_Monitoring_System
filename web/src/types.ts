@@ -67,14 +67,16 @@ export type AlertType = 'delay' | 'idle' | 'stale';
 
 // Unified alert item — used for both REST-fetched and live socket alerts
 export interface AlertItem {
-  id: string;
-  type: AlertType;
-  rakeId: string;
-  zoneId: string | null;
-  timestamp: string;   // ISO string
+  id:           string;
+  type:         AlertType;
+  rakeId:       string;
+  zoneId:       string | null;
+  timestamp:    string;          // ISO string
   valueSeconds?: number;
-  reason: string;
-  isLive: boolean;     // true = arrived via Socket.io
+  reason:       string;
+  isLive:       boolean;         // true = arrived via Socket.io
+  lat?:         number | null;   // GPS position when alert fired
+  lng?:         number | null;
 }
 
 export interface Alert {
@@ -102,11 +104,46 @@ export interface PositionEvent {
 }
 
 export interface ActivityEvent {
-  ts: string;
-  type: 'zone_entry' | 'zone_exit' | 'delay' | 'stale';
-  rakeId: string;
-  zoneId: string | null;
-  detail: string;
+  ts:         string;
+  type:       'zone_entry' | 'zone_exit' | 'delay' | 'stale';
+  rakeId:     string;
+  zoneId:     string | null;
+  detail:     string;
+  lat?:       number | null;
+  lng?:       number | null;
+  dwell?:     number;      // seconds — only on zone_exit
+  wasDelayed?: boolean;    // only on zone_exit
+}
+
+// Zone entry/exit event from tat_events (used in Evidence/Playback)
+export interface ZoneEvent {
+  id:           number;
+  rakeId:       string;
+  zoneName:     string;
+  entryAt:      string;
+  exitAt:       string | null;
+  dwellSeconds: number | null;
+  idleSeconds:  number | null;
+  isDelayed:    number;  // 0 | 1
+  material:     string | null;
+  source:       string | null;
+  priority:     number | null;
+}
+
+export interface RakeSummary {
+  rakeId:        string;
+  material:      string | null;
+  source:        string | null;
+  visits:        number;
+  avgDwellSecs:  number;
+  maxDwellSecs:  number;
+  delayedVisits: number;
+  totalIdleSecs: number;
+}
+
+export interface EventsResponse {
+  events:  ZoneEvent[];
+  summary: RakeSummary[];
 }
 
 export interface StaleEvent {

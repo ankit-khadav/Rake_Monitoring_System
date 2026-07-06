@@ -3,6 +3,7 @@ import { io } from 'socket.io-client';
 import type {
   Rake, ZoneFeatureCollection, KPIs, TatBucket,
   IdleByZone, Position, Alert, PositionEvent, StaleEvent, ActivityEvent,
+  EventsResponse,
 } from './types';
 
 const http = axios.create({ baseURL: 'http://localhost:5000/api', timeout: 10_000 });
@@ -13,6 +14,11 @@ export const fetchKpis         = (): Promise<KPIs>                 => http.get<K
 export const fetchTatDist      = (): Promise<TatBucket[]>          => http.get<TatBucket[]>('/analytics/tat-distribution').then(r => r.data);
 export const fetchIdleByZone   = (): Promise<IdleByZone[]>         => http.get<IdleByZone[]>('/analytics/idle-by-zone').then(r => r.data);
 export const fetchAlerts       = (): Promise<Alert[]>              => http.get<Alert[]>('/alerts').then(r => r.data);
+
+export const fetchEvents = (
+  start: string, end: string, rakeId?: string,
+): Promise<EventsResponse> =>
+  http.get<EventsResponse>('/events', { params: { start, end, rakeId } }).then(r => r.data);
 
 export const fetchPositions = (
   rakeId: string,

@@ -7,7 +7,7 @@ import { connectMysql, getPool, closeMysql } from './db.js';
 import { setIo } from './socket.js';
 import { ingestRouter } from './routes/ingest.js';
 import { dashboardRouter } from './routes/dashboard.js';
-import { startStaleJob } from './services/tracking.js';
+import { startStaleJob, closeOrphanedEvents } from './services/tracking.js';
 
 const app    = express();
 const server = http.createServer(app);
@@ -56,6 +56,7 @@ app.get('/', (_req, res) =>
 // ---------------------------------------------------------------------------
 async function start() {
   await connectMysql();
+  await closeOrphanedEvents();  // close events orphaned by a previous run
   startStaleJob();
   server.listen(config.PORT, () =>
     console.log(`API listening on http://0.0.0.0:${config.PORT}`)

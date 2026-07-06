@@ -21,7 +21,7 @@ function interpolateAt(
   // Past last record — freeze at final position
   if (idx === -1) {
     const last = positions[positions.length - 1];
-    return { lat: last.lat, lng: last.lng };
+    return { lat: Number(last.lat), lng: Number(last.lng) };
   }
 
   const prev   = positions[idx - 1];
@@ -30,9 +30,13 @@ function interpolateAt(
   const nextMs = new Date(next.timestamp).getTime();
   const t      = nextMs === prevMs ? 0 : (timeMs - prevMs) / (nextMs - prevMs);
 
+  // Force Number() — MySQL DECIMAL cols arrive as strings, causing string concat otherwise
+  const pLat = Number(prev.lat), pLng = Number(prev.lng);
+  const nLat = Number(next.lat), nLng = Number(next.lng);
+
   return {
-    lat: prev.lat + (next.lat - prev.lat) * t,
-    lng: prev.lng + (next.lng - prev.lng) * t,
+    lat: pLat + (nLat - pLat) * t,
+    lng: pLng + (nLng - pLng) * t,
   };
 }
 

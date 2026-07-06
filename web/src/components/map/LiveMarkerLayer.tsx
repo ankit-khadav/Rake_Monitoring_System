@@ -3,178 +3,175 @@ import { useMap } from 'react-leaflet';
 import L from 'leaflet';
 import type { Rake } from '../../types';
 
-const SLIDE_DURATION_MS = 2700;
+// Matches the 8-second ping interval so markers glide continuously without stopping
+const SLIDE_MS = 7800;
 
-// Custom smooth marker glide using requestAnimationFrame.
-// Replaces leaflet.marker.slideto which requires global L (ESM-incompatible).
-function animateMarkerTo(marker: L.Marker, target: L.LatLngExpression, ms: number): void {
-  const start   = marker.getLatLng();
-  const end     = L.latLng(target);
-  const began   = performance.now();
-  function step() {
-    const t = Math.min((performance.now() - began) / ms, 1);
-    marker.setLatLng([start.lat + (end.lat - start.lat) * t, start.lng + (end.lng - start.lng) * t]);
-    if (t < 1) requestAnimationFrame(step);
-  }
-  requestAnimationFrame(step);
-}
-
-// --------------------------------------------------------------------------
-// Status → fill colour
-// --------------------------------------------------------------------------
-const STATUS_COLOR: Record<Rake['status'], string> = {
-  inbound:    '#3b82f6',
-  loading:    '#f59e0b',
-  unloading:  '#8b5cf6',
-  dispatched: '#10b981',
-};
-
-// 8-direction heading arrow (0 = north, 45 = NE, 90 = east …)
+// Direction arrow from bearing
 function headingArrow(h: number | undefined): string {
   if (h == null) return '';
   const dirs = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
   return dirs[Math.round(h / 45) % 8];
 }
 
-// --------------------------------------------------------------------------
-// Custom DivIcon — coloured circle + direction arrow + rakeId label
-// --------------------------------------------------------------------------
+// Status → amber-first palette (matches ops terminal)
+const STATUS_HEX: Record<string, string> = {
+  inbound:    '#3B82F6',
+  loading:    '#F59E0B',
+  unloading:  '#8B5CF6',
+  dispatched: '#10B981',
+};
+
 function makeIcon(rake: Rake): L.DivIcon {
-  const isStale    = Boolean(rake.stale);
-  const isDelayed  = Boolean(rake.is_delayed);
-  const inZone     = Boolean(rake.zoneId);
-  const color      = isStale ? '#6b7280' : (STATUS_COLOR[rake.status] ?? '#3b82f6');
-  const border     = isDelayed ? '#ef4444' : (isStale ? '#9ca3af' : '#ffffff');
-  const borderW    = isDelayed ? '3px' : '2.5px';
-  const arrow      = headingArrow(rake.heading ?? undefined);
+  const stale    = Boolean(rake.stale);
+  const delayed  = Boolean(rake.is_delayed);
+  const inZone   = Boolean(rake.zoneId);
+  const color    = stale ? '#334155' : (STATUS_HEX[rake.status] ?? '#3B82F6');
+  const ring     = delayed ? '#EF4444' : (stale ? '#334155' : color);
+  const arrow    = headingArrow(rake.heading ?? undefined);
 
   return L.divIcon({
     className:   '',
-    iconSize:    [38, 54],
-    iconAnchor:  [19, 19],
+    iconSize:    [40, 52],
+    iconAnchor:  [20, 20],
     popupAnchor: [0, -24],
     html: `
-      <div style="position:relative;text-align:center;width:38px">
-        <!-- Direction arrow above circle -->
-        ${arrow ? `<div style="
-          font-size:11px;line-height:1;
-          color:${color};
-          text-shadow:0 0 3px rgba(0,0,0,0.8);
-          margin-bottom:1px;
-        ">${arrow}</div>` : '<div style="height:13px"></div>'}
-
-        <!-- Circle (pulses if in zone and not stale) -->
-        <div class="${isStale ? 'rake-marker-stale' : (inZone ? 'rake-in-zone' : '')}" style="
-          width:32px;height:32px;
-          background:${color};
-          border:${borderW} solid ${border};
-          border-radius:50%;
-          display:flex;align-items:center;justify-content:center;
-          box-shadow:0 2px 10px rgba(0,0,0,0.6)${isDelayed ? ',0 0 8px rgba(239,68,68,0.6)' : ''};
-          font-size:16px;
-          margin:0 auto;
-        ">🚂</div>
-
-        <!-- Label: rakeId + speed -->
-        <div style="
-          margin-top:2px;
-          background:${isDelayed ? 'rgba(127,29,29,0.9)' : 'rgba(0,0,0,0.75)'};
-          color:${isDelayed ? '#fca5a5' : '#fff'};
-          font-size:9px;font-family:monospace;
-          padding:1px 4px;border-radius:2px;
-          white-space:nowrap;display:inline-block;
-        ">${rake.rakeId}${rake.speed != null ? ` ${Number(rake.speed).toFixed(0)}km/h` : ''}</div>
-      </div>
+<div style="position:relative;text-align:center;width:40px;font-family:'IBM Plex Sans',sans-serif">
+  ${arrow ? `<div style="font-size:11px;line-height:1;color:${color};margin-bottom:2px;font-weight:600">${arrow}</div>`
+           : `<div style="height:13px"></div>`}
+  <div
+    class="${stale ? 'rake-marker-stale' : inZone ? 'rake-in-zone' : ''}"
+    style="
+      width:30px;height:30px;margin:0 auto;
+      background:${color}18;
+      border:1.5px solid ${ring};
+      border-radius:6px;
+      display:flex;align-items:center;justify-content:center;
+      font-size:15px;
+      box-shadow:0 2px 8px rgba(0,0,0,0.35);
+      ${delayed ? `outline:2px solid ${ring};outline-offset:2px;` : ''}
+    ">🚂</div>
+  <div style="
+    margin-top:3px;
+    background:rgba(10,12,20,0.82);
+    border:1px solid ${color}30;
+    border-radius:3px;
+    color:${color};
+    font-size:9px;
+    font-family:'IBM Plex Mono',monospace;
+    font-weight:600;
+    padding:1px 4px;
+    white-space:nowrap;
+    display:inline-block;
+  ">${rake.rakeId}</div>
+</div>
     `,
   });
 }
 
-// --------------------------------------------------------------------------
-// Popup HTML — rich info card
-// --------------------------------------------------------------------------
-function fmtDwell(secs: number): string {
-  if (secs < 60) return `${secs}s`;
-  const m = Math.floor(secs / 60);
-  return `${m}m ${secs % 60}s`;
+function fmtDwell(s: number): string {
+  if (!s) return '—';
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m/60)}h ${m%60}m`;
 }
 
-function makePopupHtml(r: Rake): string {
-  const eta = r.eta
-    ? new Date(r.eta).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })
-    : '—';
-
-  const rows: [string, string][] = [
+function makePopup(r: Rake): string {
+  const eta = r.eta ? new Date(r.eta).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+  const color = STATUS_HEX[r.status] ?? '#3B82F6';
+  const rows = [
     ['Material', r.material],
     ['Source',   r.source],
     ['ETA',      eta],
-    ['Zone',     r.zoneId ?? 'transit'],
+    ['Zone',     r.zoneId ?? 'Transit'],
     ['Dwell',    fmtDwell(r.dwellSeconds)],
     ['Idle',     fmtDwell(r.idleSeconds)],
-    ['Status',   r.status],
+    ['Speed',    r.speed != null ? `${Number(r.speed).toFixed(0)} km/h` : '—'],
     ['Priority', String(r.priority)],
+    ['Status',   r.status],
   ];
-
-  const tableRows = rows
-    .map(([k, v]) => `
-      <tr>
-        <td style="color:#6b7280;padding:2px 10px 2px 0;font-size:11px;white-space:nowrap">${k}</td>
-        <td style="font-size:11px;font-weight:500;color:#111">${v}</td>
-      </tr>`)
-    .join('');
-
-  const flags = [
-    r.is_delayed ? '<span style="color:#d97706">⚠ Delayed</span>' : '',
-    r.stale   ? '<span style="color:#ef4444">📡 Stale GPS</span>' : '',
-  ].filter(Boolean).join(' · ');
-
+  const trs = rows.map(([k, v]) => `
+    <tr>
+      <td style="color:#6B7480;padding:2px 12px 2px 0;font-size:10px;font-family:'IBM Plex Sans',sans-serif;font-weight:500">${k}</td>
+      <td style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:#C8D0DC">${v}</td>
+    </tr>`).join('');
   return `
-    <div style="min-width:195px;font-family:-apple-system,BlinkMacSystemFont,sans-serif">
-      <div style="font-weight:700;font-size:13px;margin-bottom:6px;color:#111;border-bottom:1px solid #e5e7eb;padding-bottom:4px">
-        ${r.rakeId}
+    <div style="min-width:200px;font-family:'IBM Plex Sans',sans-serif">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #252A3E">
+        <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;font-weight:600;color:${color}">${r.rakeId}</span>
+        ${r.is_delayed ? `<span style="font-size:10px;color:#C84040;background:#C8404015;padding:1px 7px;border:1px solid #C8404030;border-radius:3px">Delayed</span>` : ''}
+        ${r.stale      ? `<span style="font-size:10px;color:#6A7488;padding:1px 7px;border:1px solid #252A3E;border-radius:3px">Stale</span>` : ''}
       </div>
-      <table style="border-collapse:collapse">${tableRows}</table>
-      ${flags ? `<div style="margin-top:5px;font-size:11px">${flags}</div>` : ''}
-    </div>
-  `;
+      <table style="border-collapse:collapse">${trs}</table>
+    </div>`;
 }
 
-// --------------------------------------------------------------------------
-// Component — manages raw Leaflet markers imperatively inside MapContainer
-// --------------------------------------------------------------------------
 interface Props { rakes: Rake[] }
 
-export default function LiveMarkerLayer({ rakes }: Props) {
-  const map     = useMap();
-  const markerMap = useRef(new Map<string, L.Marker>());
+// Per-marker animation state: the running rAF id and the target we are gliding toward.
+interface Anim { raf: number | null; tLat: number; tLng: number; }
 
-  // Update / create markers on every rakes change
+export default function LiveMarkerLayer({ rakes }: Props) {
+  const map       = useMap();
+  const markerMap = useRef(new Map<string, L.Marker>());
+  const animMap   = useRef(new Map<string, Anim>());
+
+  // Smoothly glide a marker to `target`, cancelling any animation already in flight
+  // for that marker so two rAF loops never fight over setLatLng (the cause of the
+  // jittery / off-path movement).
+  function animateTo(rakeId: string, marker: L.Marker, tLat: number, tLng: number, ms: number) {
+    const existing = animMap.current.get(rakeId);
+    if (existing?.raf != null) cancelAnimationFrame(existing.raf);
+
+    const start = marker.getLatLng();
+    const began = performance.now();
+    const anim: Anim = { raf: null, tLat, tLng };
+    animMap.current.set(rakeId, anim);
+
+    const step = () => {
+      const t = Math.min((performance.now() - began) / ms, 1);
+      marker.setLatLng([start.lat + (tLat - start.lat) * t, start.lng + (tLng - start.lng) * t]);
+      if (t < 1) {
+        anim.raf = requestAnimationFrame(step);
+      } else {
+        anim.raf = null; // animation finished cleanly
+      }
+    };
+    anim.raf = requestAnimationFrame(step);
+  }
+
   useEffect(() => {
     const markers = markerMap.current;
-
     for (const rake of rakes) {
       if (rake.lat == null || rake.lng == null) continue;
-
-      const latlng: L.LatLngExpression = [rake.lat, rake.lng];
+      const tLat = Number(rake.lat), tLng = Number(rake.lng);
 
       if (markers.has(rake.rakeId)) {
         const m = markers.get(rake.rakeId)!;
-        // Smooth glide — requestAnimationFrame interpolation
-        animateMarkerTo(m, latlng, SLIDE_DURATION_MS);
+        // Always refresh icon/popup (cheap) so status/dwell stay current…
         m.setIcon(makeIcon(rake));
-        m.setPopupContent(makePopupHtml(rake));
+        m.setPopupContent(makePopup(rake));
+
+        // …but only (re)start the glide when the destination actually changed.
+        // This stops the effect from restarting animations for the 5 rakes that
+        // did NOT move every time any single rake sends a ping.
+        const prev = animMap.current.get(rake.rakeId);
+        const moved = !prev || prev.tLat !== tLat || prev.tLng !== tLng;
+        if (moved) animateTo(rake.rakeId, m, tLat, tLng, SLIDE_MS);
       } else {
-        const m = L.marker(latlng, { icon: makeIcon(rake) })
-          .bindPopup(makePopupHtml(rake), { maxWidth: 240 })
+        const m = L.marker([tLat, tLng], { icon: makeIcon(rake) })
+          .bindPopup(makePopup(rake), { maxWidth: 260, className: 'ops-popup' })
           .addTo(map);
         markers.set(rake.rakeId, m);
+        animMap.current.set(rake.rakeId, { raf: null, tLat, tLng });
       }
     }
   }, [rakes, map]);
 
-  // Cleanup on unmount (map ref is stable so this runs exactly once)
   useEffect(() => {
     const markers = markerMap.current;
+    const anims   = animMap.current;
     return () => {
+      anims.forEach(a => { if (a.raf != null) cancelAnimationFrame(a.raf); });
+      anims.clear();
       markers.forEach(m => m.remove());
       markers.clear();
     };

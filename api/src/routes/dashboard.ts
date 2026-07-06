@@ -113,24 +113,29 @@ dashboardRouter.get('/kpis', async (_req, res) => {
            FROM tat_events WHERE exitAt IS NULL
         ) AS activeRakes,
 
+        /* Avg TAT over the last 24 h. Real zone visits only (>60s) to exclude
+           brief fly-through transitions. Rolling window (not "today") so the
+           figure is always populated once the system has been running. */
         (SELECT COALESCE(ROUND(AVG(dwellSeconds)), 0)
            FROM tat_events
            WHERE exitAt IS NOT NULL
-             AND dwellSeconds IS NOT NULL
-             AND DATE(entryAt) = CURDATE()
+             AND dwellSeconds > 60
+             AND entryAt >= NOW() - INTERVAL 24 HOUR
         ) AS avgTatSeconds,
 
         (SELECT COALESCE(ROUND(AVG(dwellSeconds)), 0)
            FROM tat_events
-           WHERE exitAt IS NOT NULL AND dwellSeconds IS NOT NULL
+           WHERE exitAt IS NOT NULL AND dwellSeconds > 60
         ) AS baselineTatSeconds,
 
         (SELECT COALESCE(SUM(idleSeconds), 0)
            FROM tat_events WHERE DATE(entryAt) = CURDATE()
         ) AS totalIdleSeconds,
 
-        (SELECT COUNT(*)
-           FROM tat_events WHERE exitAt IS NULL AND is_delayed = TRUE
+        /* Count all delayed zone visits in last 24 h (open or closed) */
+        (SELECT COUNT(DISTINCT rakeId)
+           FROM tat_events WHERE is_delayed = TRUE
+             AND entryAt >= NOW() - INTERVAL 24 HOUR
         ) AS delayedCount
     `) as [Array<{
       activeRakes: number;
@@ -325,6 +330,56 @@ dashboardRouter.get('/alerts', async (_req, res) => {
     res.json(alerts);
   } catch (err) {
     console.error('GET /alerts:', err);
+    res.status(500).json({ error: 'internal error' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/events?start=&end=&rakeId=
+// Zone entry/exit events for the Evidence / Playback section.
+// ---------------------------------------------------------------------------
+dashboardRouter.get('/events', async (req, res) => {
+  try {
+    const { start, end, rakeId } = req.query;
+    const fmt = (d: Date) => d.toISOString().slice(0, 19).replace('T', ' ');
+    const startDt = typeof start === 'string' ? fmt(new Date(start)) : fmt(new Date(Date.now() - 3_600_000));
+    const endDt   = typeof end   === 'string' ? fmt(new Date(end))   : fmt(new Date());
+
+    const pool = getPool();
+    // Build typed param arrays (mysql2 requires string[] / primitive[])
+    const p2 = [startDt, endDt];
+    const p3 = typeof rakeId === 'string' ? [startDt, endDt, rakeId] : [startDt, endDt];
+    const rf = typeof rakeId === 'string' ? ' AND te.rakeId = ?' : '';
+
+    const [events] = await pool.execute(`
+      SELECT te.id, te.rakeId, z.name AS zoneName,
+             te.entryAt, te.exitAt, te.dwellSeconds, te.idleSeconds,
+             te.is_delayed AS isDelayed, r.material, r.source, r.priority
+      FROM   tat_events te
+      JOIN   zones z  ON z.id  = te.zoneId
+      LEFT JOIN rakes r ON r.rakeId = te.rakeId
+      WHERE  te.entryAt >= ? AND te.entryAt <= ?${rf}
+      ORDER  BY te.entryAt ASC LIMIT 500
+    `, p3) as [Array<Record<string, unknown>>, unknown];
+
+    const [summary] = await pool.execute(`
+      SELECT te.rakeId, r.material, r.source,
+             COUNT(*) AS visits,
+             COALESCE(ROUND(AVG(te.dwellSeconds)),0) AS avgDwellSecs,
+             COALESCE(MAX(te.dwellSeconds),0)         AS maxDwellSecs,
+             SUM(te.is_delayed)                       AS delayedVisits,
+             COALESCE(SUM(te.idleSeconds),0)           AS totalIdleSecs
+      FROM   tat_events te
+      LEFT JOIN rakes r ON r.rakeId = te.rakeId
+      WHERE  te.entryAt >= ? AND te.entryAt <= ? AND te.exitAt IS NOT NULL${rf}
+      GROUP  BY te.rakeId, r.material, r.source
+      ORDER  BY delayedVisits DESC, visits DESC
+    `, p3) as [Array<Record<string, unknown>>, unknown];
+    void p2; // suppress unused warning
+
+    res.json({ events, summary });
+  } catch (err) {
+    console.error('GET /events:', err);
     res.status(500).json({ error: 'internal error' });
   }
 });
